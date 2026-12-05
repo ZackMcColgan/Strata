@@ -105,6 +105,9 @@ def quant_q4_0(w):
     return out.tobytes()
 
 
+FLASH_SOURCE = "incoai/Qwen3.8-Flash-Next-DFlash2 a22a1744"
+
+
 def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     """Write the engine's runtime file for the drafter in `st_path` (+ its config.json). Returns the number of bytes written."""
     with open(cfg_path, encoding="utf-8") as fh:
@@ -117,6 +120,13 @@ def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     def add(name, dtype, shape, data):
         tensors.append({"name": name, "dtype": dtype, "shape": list(shape), "bytes": len(data)})
         blobs.append(data)
+
+    # The engine's attention runs 4 query heads per K/V head (kernels/dflash2.hpp kDf2Gqa).  A drafter with more query heads per K/V
+    # head (Qwen4: 16 / 2 = 8) is packed with each K/V head repeated (here 2x: 4 K/V heads of 4): query head h still attends with K/V
+    # head h // 8 (repeat_interleave order), the same arithmetic as the grouped original.
+    gqa = cfg["num_attention_heads"] // cfg["num_key_value_heads"]
+    # Any other ratio is packed as it is: the engine refuses a shape it was not built for when it loads the file.
+    kv_repeat = gqa // 4 if gqa > 4 and gqa % 4 == 0 else 1
 
     def mat(name, new=None):
         w = load_tensor(f, name)
