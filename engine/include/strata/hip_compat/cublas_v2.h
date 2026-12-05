@@ -1,4 +1,7 @@
 #pragma once
+#ifndef HIPBLAS_V2
+#define HIPBLAS_V2
+#endif
 #include <hipblas/hipblas.h>
 #include <hipblas/hipblas-version.h>
 
@@ -58,6 +61,15 @@ inline rocblas_status cublasGemmEx(rocblas_handle h, rocblas_operation trans_a,
 #define cublasHandle_t hipblasHandle_t
 #define cublasSetMathMode hipblasSetMathMode
 #define cublasSetStream hipblasSetStream
+#if hipblasVersionMajor < 3
+// ROCm 6.4 hipBLAS has no hipblasSetWorkspace; hipBLASLt receives the
+// workspace pointer directly (gemm.cu state->workspace), so a no-op
+// success preserves the engine's explicit workspace contract.
+inline hipblasStatus_t cublasSetWorkspace(hipblasHandle_t, void*, size_t) {
+    return HIPBLAS_STATUS_SUCCESS;
+}
+#else
 #define cublasSetWorkspace hipblasSetWorkspace
+#endif
 #define cublasStatus_t hipblasStatus_t
 #endif

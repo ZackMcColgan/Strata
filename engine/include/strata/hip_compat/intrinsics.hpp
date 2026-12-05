@@ -99,6 +99,12 @@ __device__ __forceinline__ void require_full_wave_mask(uint32_t mask) {
 // Older HIP has no __syncwarp. A wave barrier alone does not order memory.
 // Release/acquire fences cover the shared-memory exchange used by attention.
 #if HIP_VERSION_MAJOR < 7
+// ROCm 6.4's hip_ldg.h is not in every TU's include chain (q36_engine.cu
+// sees no __ldg overload). A plain read is semantically identical to the
+// cache-hint load; call sites use this helper by its full name.
+template <typename T>
+__device__ __forceinline__ T ldg(const T* ptr) { return *ptr; }
+
 __device__ __forceinline__ void syncwarp(uint32_t mask = 0xffffffffu) {
     require_full_wave_mask(mask);
     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
@@ -137,6 +143,7 @@ __device__ __forceinline__ unsigned ballot_sync(uint32_t mask, int predicate) {
 }
 
 }  // namespace strata::hip_compat
+
 
 #define __dp4a(a, b, c) (::strata::hip_compat::dp4a((a), (b), (c)))
 #define __byte_perm(x, y, s) (::strata::hip_compat::byte_perm((x), (y), (s)))
