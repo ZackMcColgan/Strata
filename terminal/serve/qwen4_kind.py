@@ -155,7 +155,21 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
     if announce:
         for path in qwen4_family.required_files_missing(args):          # what the model cannot start without: said plainly (the engine would only say "cannot open")
             print(f"[strata] Qwen4-35B-A3B: {MISSING_REQUIRED_NOTE.format(Path(path).name)}", flush=True)
-    mtp = cfg.get(qwen4_family.MTP_CONFIG_KEY)
+    # Passthrough for explicit --draft / --draft-model in cfg["args"] (e.g. DFlash2 on Qwen4-35B-A3B):
+    # drafting.apply() in the generic Flash-Next path strips --draft/--draft-model when "drafting" is "off",
+    # so restore them here and suppress the MTP sidecar when an external drafter is explicitly requested.
+    raw_args = list(cfg.get("args") or ())
+    draft_flags: list[str] = []
+    i = 0
+    while i < len(raw_args):
+        if raw_args[i] in ("--draft", "--draft-model") and i + 1 < len(raw_args):
+            draft_flags += [raw_args[i], raw_args[i + 1]]
+            i += 2
+            continue
+        i += 1
+    if draft_flags:
+        args = _without(args, ("--draft", "--draft-model")) + draft_flags
+    mtp = None if draft_flags else cfg.get(qwen4_family.MTP_CONFIG_KEY)
     if draft_layer_off(cfg):                                            # the draft layer is OFF (the app's switch "mtp": false, or the mode word): authoritative over a sidecar key or flags an earlier On left behind
         mtp = None
         if any(f in args for f in ("--mtp", "--spec-min-p", "--batch-mtp")):
