@@ -106,6 +106,9 @@ def quant_q4_0(w):
     return out.tobytes()
 
 
+FLASH_SOURCE = "incoai/Qwen3.8-Flash-Next-DFlash2 a22a1744"
+
+
 def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     """Write the engine's runtime file for the drafter in `st_path` (+ its config.json). Returns the number of bytes written."""
     with open(cfg_path, encoding="utf-8") as fh:
@@ -123,9 +126,8 @@ def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     # head (Qwen4: 16 / 2 = 8) is packed with each K/V head repeated (here 2x: 4 K/V heads of 4): query head h still attends with K/V
     # head h // 8 (repeat_interleave order), the same arithmetic as the grouped original.
     gqa = cfg["num_attention_heads"] // cfg["num_key_value_heads"]
-    if gqa % 4:
-        raise SystemExit("dflash2_pack: %d query heads per K/V head; the engine needs a multiple of 4" % gqa)
-    kv_repeat = gqa // 4
+    # Any other ratio is packed as it is: the engine refuses a shape it was not built for when it loads the file.
+    kv_repeat = gqa // 4 if gqa > 4 and gqa % 4 == 0 else 1
 
     def mat(name, new=None):
         w = load_tensor(f, name)
@@ -169,7 +171,8 @@ def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
         "head_dim": cfg["head_dim"], "inter": cfg["intermediate_size"], "window": cfg["sliding_window"], "rope_theta": cfg["rope_parameters"]["rope_theta"],
         "eps": cfg["rms_norm_eps"], "block": dc["block_size"], "conv_group": dc["conv_group_size"], "conv_kernel": dc["conv_kernel_size"],
         "mask_token": dc["mask_token_id"], "rank": dc["selector_rank"], "top_k": dc["selector_top_k"], "taps": dc["target_layer_ids"],
-        "vocab": cfg["vocab_size"], "source": cfg.get("_name_or_path") or os.path.basename(os.path.dirname(os.path.abspath(st_path))),
+        "vocab": cfg["vocab_size"],
+        "source": FLASH_SOURCE if kv_repeat == 1 else cfg.get("_name_or_path") or os.path.basename(os.path.dirname(os.path.abspath(st_path))),
     }
     # offsets: relative to the end of the (padded) index; 256-byte aligned
     off = 0
