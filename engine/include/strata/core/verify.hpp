@@ -26,6 +26,9 @@
 
 #include "strata/core/expert_source.hpp"
 #include "strata/core/flag_order.hpp"
+#if (!defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)) || (defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && defined(_WIN32))
+#include "strata/core/host_graph_launch.hpp"
+#endif
 #include "strata/core/layer.hpp"
 #include "strata/core/session.hpp"
 #ifdef STRATA_WITH_LOOP
@@ -822,6 +825,9 @@ private:
     cudaEvent_t pfork_ = nullptr, pjoin_ = nullptr;
     bool capture_oom_ = false;          // the last capture's instantiate found no VRAM (prepare)
     cudaGraphExec_t commit_exec_ = nullptr;
+#if (!defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)) || (defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && defined(_WIN32))
+    HostGraphLauncher graph_launcher_;
+#endif
 
     // mapped staging (host pointer, device alias)
     int32_t* h_tok_ = nullptr;   int32_t* m_tok_ = nullptr;     // T
