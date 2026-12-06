@@ -4581,7 +4581,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             }
         }
         launch_o.emplace(ar_off_ ? exec_nr_[sel_long_][T] : exec_[sel_long_][T], cs_, device_, threaded_launch,
-                         [this] { (void) release_gpu_waits(5000); });
+                         [this] { (void) release_gpu_waits(5000); }, &graph_launcher_);
         const cudaError_t le = launch_o->status();
         if (probe_this) {
             probe_done.store(true, std::memory_order_release);
