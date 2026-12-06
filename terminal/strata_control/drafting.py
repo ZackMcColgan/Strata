@@ -1995,6 +1995,9 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
         else:
             i = flags.index("--spec")
             del flags[i:i + 2]
+        kept_cap = _flag_value(mine, "--draft-cap")           # the person's own --draft-cap, like --spec and --draft-conf above (without it the cap is stripped and --spec runs uncapped)
+        if kept_cap is not None:
+            flags += ["--draft-cap", kept_cap]
         cfg["args"] = base + flags
     return decision
 
