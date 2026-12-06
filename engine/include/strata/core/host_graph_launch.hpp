@@ -77,6 +77,7 @@ private:
                 if (err == cudaSuccess) active_device_ = dev;
             }
             if (err == cudaSuccess) err = cudaGraphLaunch(g, s);
+            if (err == cudaSuccess) (void) cudaStreamQuery(s);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 error_ = err;
