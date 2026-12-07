@@ -20,6 +20,7 @@ if sys.platform == "win32":
     sys.modules["_wmi"] = None
 
 import json
+import os
 import struct
 import sys
 
