@@ -971,6 +971,21 @@ def qwen4_cuda_arch_ok(backend: str | None, archs: Any = None) -> bool:
     return sm is not None and sm >= 75
 
 
+#: AMD cards where Qwen4 DFlash2 was measured against the MTP on the GGUF builds (the `strata` engine, HIP; the .strata tiers' `strata-q4-lite` HIP engine was
+#: not measured and stays MTP-only): Radeon AI PRO R9700 32 GB (gfx1201), UD-Q5_K_M, DFlash2 `--spec 6 --draft-conf 0.35` against the dec 7 MTP at `--spec 3` / `4`,
+#: one fresh engine per arm, the same greedy text in every arm; the numbers are in the pull request that added this set.
+QWEN4_HIP_GGUF_ARCHS = {"gfx1201"}
+
+
+def qwen4_arch_ok(backend: str | None, archs: Any = None, *, strata_tier: bool = False) -> bool:
+    """Qwen4 DFlash2 on this card: NVIDIA CUDA sm_75+ (qwen4_cuda_arch_ok), or a measured AMD card (QWEN4_HIP_GGUF_ARCHS) on a GGUF build. An AMD card whose
+    architecture is not known, a .strata tier on AMD, Apple and Intel: no."""
+    if qwen4_cuda_arch_ok(backend, archs):
+        return True
+    return (not strata_tier and str(backend or "").strip().lower() == "hip"
+            and first_arch(archs) in QWEN4_HIP_GGUF_ARCHS)
+
+
 def engine_reads_qwen4_dflash2(exe: str | os.PathLike[str] | None, *, strata_tier: bool = False,
                                cfg: dict[str, Any] | None = None) -> bool:
     """Does the installed engine binary at `exe` report Qwen4 DFlash2 capability?
@@ -1040,7 +1055,7 @@ def installed_qwen4_engine_exe(model_name: str | None = None, backend: str | Non
 
 #: Per-SM support level for Qwen4 DFlash2 on NVIDIA (measured 5-pair interleaved A/Bs against MTP default across
 #: sm_120 RTX PRO 6000 / RTX 5090 / RTX 5080, sm_89 RTX 4090, and sm_86 RTX 3060 12 GB).
-QWEN4_TESTED_ARCHS = {"sm_120", "sm_89", "sm_86"}
+QWEN4_TESTED_ARCHS = {"sm_120", "sm_89", "sm_86", "gfx1201"}   # (gfx1201: the GGUF builds only, QWEN4_HIP_GGUF_ARCHS)
 QWEN4_SLOWER_ARCHS: set[str] = set()
 QWEN4_GGUF_WINDOW = 6
 QWEN4_GGUF_CONF = 0.35
@@ -1050,10 +1065,11 @@ QWEN4_STRATA_CONF = 0.5
 
 def qwen4_hardware_support(backend: str | None, archs: Any = None, model_name: str | None = None, *,
                            engine: str | os.PathLike[str] | None = None, strata_tier: bool | None = None) -> Support:
-    """Can this computer run Qwen4 DFlash2, and what was measured on this card? NVIDIA CUDA sm_75+ with a capable engine only."""
-    if not qwen4_cuda_arch_ok(backend, archs):
-        return Support(False, "none", "")
+    """Can this computer run Qwen4 DFlash2, and what was measured on this card? NVIDIA CUDA sm_75+, or a measured AMD card on a GGUF build (qwen4_arch_ok),
+    with a capable engine only."""
     tier = is_qwen4_strata_tier(model_name, backend=backend) if strata_tier is None else strata_tier
+    if not qwen4_arch_ok(backend, archs, strata_tier=tier):
+        return Support(False, "none", "")
     exe = installed_qwen4_engine_exe(model_name, backend) if engine is None else engine
     if exe is not None and not engine_reads_qwen4_dflash2(exe, strata_tier=tier):
         return Support(False, "none", "")
@@ -2016,7 +2032,7 @@ def choice_of(mode: Any, *, model_name: str | None = None, family: str | None = 
         if asked != "dflash2":
             return "off" if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib) else "mtp"
         tier = is_qwen4_strata_tier(model_name, args=args, backend=backend)
-        return "dflash2" if (ENGINE_SERVES_DFLASH2 and qwen4_cuda_arch_ok(backend, archs)
+        return "dflash2" if (ENGINE_SERVES_DFLASH2 and qwen4_arch_ok(backend, archs, strata_tier=tier)
                              and engine_reads_qwen4_dflash2(engine, strata_tier=tier)) else "mtp"
     if asked == "auto" and intel_plain(backend, model_name):
         return "off"                                          # Intel Arc IQ2_XS / IQ3_S: the plain decode that was gated (INTEL_PLAIN_BY_DEFAULT)
@@ -2054,7 +2070,7 @@ def decide(mode: Any, *, klass: str = "other", model_name: str | None = None, fa
                 return Decision(asked, "off", QWEN4_PLAIN)
             return Decision(asked, "mtp") if have_mtp else Decision(asked, "off", NONE_HERE)
         tier = is_qwen4_strata_tier(model_name, args=args, backend=backend)
-        if not qwen4_cuda_arch_ok(backend, archs):
+        if not qwen4_arch_ok(backend, archs, strata_tier=tier):
             return Decision(asked, "mtp", NOT_THIS_CARD) if have_mtp else Decision(asked, "off", NONE_HERE)
         if not (ENGINE_SERVES_DFLASH2 and engine_reads_qwen4_dflash2(engine, strata_tier=tier)):
             return Decision(asked, "mtp", NOT_SERVED) if have_mtp else Decision(asked, "off", NONE_HERE)
@@ -2316,9 +2332,11 @@ def apply(cfg: dict[str, Any], *, klass: str = "other", data_dir: str | Path | N
             cfg["mtp"] = q4_mode == "mtp"
             return Decision(q4_mode, q4_mode)
         form = engine_form(engine)
-        if backend != "cuda" or form == FORM_NONE:
+        tier = cfg.get("exe") == "component:strata-q4-lite" or is_qwen4_strata_tier(cfg.get("model_name"), args=args, cfg=cfg, backend=backend)
+        card_ok = backend == "cuda" or qwen4_arch_ok(backend, archs, strata_tier=tier)   # (CUDA as before: a config's own pack runs on any NVIDIA card)
+        if not card_ok or form == FORM_NONE:
             cfg["args"] = strip_draft_flags(args)
-            return Decision("dflash2", "mtp", NOT_THIS_CARD if backend != "cuda" else NOT_SERVED)
+            return Decision("dflash2", "mtp", NOT_THIS_CARD if not card_ok else NOT_SERVED)
         pack = _flag_value(args, "--draft-model")
         head = (cfg.get("env") or {}).get("STRATA_DF2_HEAD", os.getenv("STRATA_DF2_HEAD", ""))
         vocab = None

@@ -101,8 +101,15 @@ class Qwen4Dflash2PinAndOfferTests(unittest.TestCase):
                 self.assertEqual(sup_s.level, expected_level, arch)
                 self.assertEqual(sup_g.level, expected_level, arch)
 
-            # Pre-Turing NVIDIA (V100 sm_70) and non-NVIDIA backends are never offered
-            for be, arch in (("cuda", "sm_70"), ("cuda", "sm_61"), ("hip", "gfx1100"), ("hip", "gfx1201"), ("hip", "gfx1151"), ("metal", "apple"), ("sycl", "arc_a")):
+            # The measured AMD card (R9700, gfx1201) on the GGUF build: offered, as tested; its .strata tiers stay MTP-only
+            sup_g = drafting.qwen4_hardware_support("hip", ["gfx1201"], "qwen4-35b-a3b-ud-q4_k_xl", engine=gguf_new, strata_tier=False)
+            self.assertEqual((sup_g.can_run, sup_g.level), (True, "tested"))
+            self.assertFalse(drafting.qwen4_hardware_support("hip", ["gfx1201"], "qwen4-35b-a3b-compact", engine=q4_new, strata_tier=True).can_run)
+            self.assertFalse(drafting.qwen4_hardware_support("hip", ["gfx1201"], "qwen4-35b-a3b-ud-q4_k_xl", engine=gguf_old, strata_tier=False).can_run)
+            self.assertFalse(drafting.qwen4_hardware_support("hip", [], "qwen4-35b-a3b-ud-q4_k_xl", engine=gguf_new, strata_tier=False).can_run)
+
+            # Pre-Turing NVIDIA (V100 sm_70), AMD cards not measured, Apple and Intel are never offered
+            for be, arch in (("cuda", "sm_70"), ("cuda", "sm_61"), ("hip", "gfx1100"), ("hip", "gfx1151"), ("hip", "gfx1200"), ("metal", "apple"), ("sycl", "arc_a")):
                 self.assertFalse(drafting.qwen4_hardware_support(be, [arch], "qwen4-35b-a3b-compact", engine=q4_new, strata_tier=True).can_run, (be, arch))
                 self.assertFalse(drafting.qwen4_hardware_support(be, [arch], "qwen4-35b-a3b-ud-q4_k_xl", engine=gguf_new, strata_tier=False).can_run, (be, arch))
                 self.assertFalse(qwen4_family.dflash2_ready("Compact", be, [arch]), (be, arch))
