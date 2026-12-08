@@ -402,7 +402,6 @@ private:
     std::vector<int> tap_layers_;
     std::vector<int> tap_local_;                  ///< the tapped layers this stage runs (run)
     int64_t tap_first_ = 0, tap_cap_ = 0;
-    bool tap_block_ = false;                      ///< set_taps(..., block_input): tap m.mixed after half==0 gr_mix at layer+1
     float* tap_dev_ = nullptr;
     Prefill* next_ = nullptr;
     Prefill* helper_ = nullptr;         ///< set_stage_helper
