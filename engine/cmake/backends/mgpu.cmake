@@ -28,7 +28,7 @@ macro(strata_mgpu)
     add_library(strata_mgpu STATIC
       src/mgpu/device_guard.cpp src/mgpu/probe.cpp src/mgpu/probe_kernels.cu src/mgpu/transport_rt.cpp)
     target_include_directories(strata_mgpu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_strata_gpu_include_directories})
-    target_link_libraries(strata_mgpu PUBLIC strata_mgpu_core ${_strata_gpu_runtime_target})
+    target_link_libraries(strata_mgpu PUBLIC strata_mgpu_core strata_core ${_strata_gpu_runtime_target})
 
     add_executable(strata-topo src/mgpu/topo_main.cpp)
     strata_utf8_manifest(strata-topo)
