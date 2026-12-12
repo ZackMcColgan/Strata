@@ -6,6 +6,15 @@ The core discipline: **change one variable at a time, decide with a pre-register
 
 ## 0. Baseline first
 
+### Pre-flight host hygiene
+
+Before any measurement, put the host in a known-clean state; otherwise the first numbers measure the machine, not the model.
+
+- **Antivirus exclusion:** add the models/packs directory to the OS antivirus exclusion list (an explicit, owner-approved security change) *before* the first load, so real-time scanning of a freshly written multi-GB pack cannot masquerade as a prefill stall.
+- **Drain before stopping:** never stop or restart the engine with requests in flight; drain to idle/queued=0 first (see §12).
+- **VRAM idle check:** after any engine exit, confirm the process is gone and wait ~5s for dedicated GPU memory to return to desktop idle before starting the next arm. Unreleased VRAM is a wedge warning, not a baseline.
+- **Quiet GPU:** keep other GPU workloads (browser hardware acceleration, video, container GPU jobs) quiet during sweeps so the OS does not preempt long compute dispatches.
+
 **Principle.** You cannot claim an improvement without a same-day, same-hardware baseline. Published numbers, other people's benchmarks, and last week's logs are context, not evidence.
 
 **Procedure.** Before touching anything, record for the incumbent model: coding / tool-JSON / reasoning decode tok/s, long-context agent decode, cold prefill tok/s, reasoning-token counts, empty-response rate, and multi-round append wall time. Use identical prompts for every later comparison.
@@ -49,6 +58,8 @@ python terminal/tools/iq_pack.py --gguf trunk40-<model>.gguf --out <model-dir>\p
 
 **Gate.** Engine loads, `/health` reports the new model name and full context, smoke prompt returns non-empty.
 
+**Auto-injection check.** Some serve layers re-inject a default/base pack at launch if the config still references it. Verify the *launched* pack path (startup log / effective args), not just the file you edited. The tell-tale mismatch is a load error naming an early tensor, e.g. `blk.0.attn_qkv.weight: pack holds tensor only in GGUF form` — that means the engine was handed the wrong (base) pack, not that the new pack is corrupt. Fix the config reference in both arg sets; do not rebuild the pack.
+
 **Failure mode.** `pack holds tensor only in GGUF form` at load — the serve layer re-injected the base model's pack because the config edit missed `args`.
 
 **Rollback.** Restore the previous config file (keep a `.pre-<model>.bak` copy) and relaunch.
@@ -59,7 +70,9 @@ python terminal/tools/iq_pack.py --gguf trunk40-<model>.gguf --out <model-dir>\p
 
 **Procedure.** Worked example recipe: `reasoning_effort xhigh`, temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence_penalty 0, repetition_penalty 1.0. The agent client was still sending presence_penalty 1.5; flipping it to 0 (live via deployment env, then durably in code) was required before any A/B meant anything.
 
-**Gate.** 7/7 API prompts correct with 0 empties, plus one real agent task completing without loops or malformed tool calls.
+**Sampling lock.** Freeze the full recipe (effort, temperature, top_p, top_k, min_p, presence/repetition penalties) identically at model card, serve config, and client defaults, and record it with the baseline. No speed measurement counts until the lock is in place — a penalty or effort mismatch changes token counts and invalidates every tok/s comparison downstream.
+
+**Gate (before any speed work).** Smoke set passes with **0 empty responses and 0 loops**: 7/7 API prompts correct, plus one real agent task completing without loops or malformed tool calls. Speed tuning starts only after this correctness smoke is green.
 
 **Failure mode.** Tuning engine knobs while the client fights the model with a stale penalty — you end up optimizing around a bug.
 
@@ -71,7 +84,7 @@ python terminal/tools/iq_pack.py --gguf trunk40-<model>.gguf --out <model-dir>\p
 
 **Procedure.** Identical prompt set per arm: coding ×3, tool-JSON ×2, reasoning ×2, plus one long-context agent-shaped prompt. Same effort, same sampling, fresh restart per arm, drain requests before stopping (see §12). Record completion/reasoning tokens, wall time, tok/s, empties, correctness, and draft acceptance from the engine log.
 
-**Gate.** Candidate wins or ties on the agent-primary shape (coding + long-context) and does not regress empties/correctness.
+**Gate.** Candidate wins or ties on the agent-primary shape (coding + long-context) and does not regress empties/correctness. For any promotion decision, use **≥3 paired runs** (same prompts, alternating arms where practical) and require **non-overlapping ranges: min(new) > max(old)** on the deciding metric. Overlapping ranges are a tie, and ties keep the incumbent — a higher mean inside overlapping noise is not a win.
 
 **Failure mode.** Prefix-cache artifacts: an arm that inherits a cached prefix looks impossibly fast. Force cold prompts (unique text, verify `cached_tokens=0`) for prefill comparisons; label warm numbers as warm.
 
@@ -117,6 +130,8 @@ Worked example results (coding tok/s / acceptance): conf 0.40 → 182.8 / ~69%; 
 - Append-only with reasoning dropped: cached ≥95% (worked example: 98.3%, 0.20s vs 2.04s cold).
 - Mid-thread edit (e.g. PORT 8080→9191 at 60% depth): output uses the new fact, never the old; full invalidation (cached=0) is correct behavior for edits inside the resident prefix — reuse is all-or-nothing with recurrent state.
 - Alternating threads: no cross-thread bleed.
+- **Cached-token ceiling (hybrid recurrent + attention models):** on a mid-thread edit, `cached_tokens` must be **≤ the token offset of the edited message**. Overshoot means state from after the edit was reused — broken, regardless of whether the answer happens to look right.
+- **Warm-vs-cold equivalence:** run the exact edited prompt warm (reuse path) and cold (`cached_tokens=0`, via nonce or fresh restart) at temperature 0. The first 64–128 tokens and the final answer must match, allowing only floating-point tie-breaks in reasoning text, never differing on edited facts or code. Any pre-edit fact in the warm run is stale state.
 - Tool calls: single, prose+tool, parallel, hostile payload (literal closing tags inside argument strings), streaming parity.
 - Unit suites for resident/slots/parser all green.
 
@@ -134,7 +149,7 @@ Deployment note: if the installed serve tree is older than the source branch, a 
 
 **Procedure.** Fresh restart per arm, varied-text cold prompts at 5K and 18K (repeated-sentence prompts can be pathological for expert grouping), verify `cached_tokens=0` on every leg, watch dedicated and shared VRAM. Abort an arm if dedicated VRAM exceeds ~15.2 GB or shared memory spikes.
 
-**Gate.** Promote only at ≥+5% cold prefill (worked example: 2048 → 4096 gave weighted 1,302.9 tok/s vs 1,215, promoted) with zero shared-VRAM increase and no decode drop.
+**Gate.** Promote only at ≥+5% cold prefill (worked example: 2048 → 4096 gave weighted 1,302.9 tok/s vs 1,215, promoted), with non-overlapping ranges across ≥3 paired runs (§4), and no decode drop. **Any shared-GPU-memory growth during the arm is a hard fail**, even if the speed gate passes: shared-memory paging is a wedge trigger and a long-context liability, not a trade-off.
 
 **Failure mode.** Promoting on a warm or cached leg; or accepting +2% (inside noise) in exchange for VRAM headroom you will miss at 60K+ context.
 
@@ -146,7 +161,7 @@ Deployment note: if the installed serve tree is older than the source branch, a 
 
 **Procedure.** Audit the diff first-hand before building. Cherry-pick onto a test branch, rebuild, bench paired runs against production on coding / tool / long-context, check startup VRAM delta and acceptance.
 
-**Gate.** Promote only at ≥+5% long-context decode **or** ≥+4% coding decode across ≥3 paired runs, ≤2% regression elsewhere, zero VRAM spill. Drop below +3% (inside Windows HIP noise) or if acceptance falls under ~71%. Worked example: +6.67% long-context — promoted.
+**Gate.** Promote only at ≥+5% long-context decode **or** ≥+4% coding decode across ≥3 paired runs with non-overlapping ranges (min(new) > max(old), §4), ≤2% regression elsewhere, zero VRAM spill. **Shared-GPU-memory growth is a hard fail** regardless of the speed delta. Drop below +3% (inside Windows HIP noise) or if acceptance falls under ~71%. Worked example: +6.67% long-context — promoted.
 
 **Failure mode.** Swapping the production engine package on a single good run.
 
@@ -156,7 +171,7 @@ Deployment note: if the installed serve tree is older than the source branch, a 
 
 **Principle.** The expert-residency profile was captured on the old model's routing. A distilled derivative reshapes routed blocks, so hot experts shift and VRAM may pin the wrong set. Recapture can lift long-context decode — or overfit.
 
-**Procedure.** Capture only after the engine binary and parser are final (tracing retry loops pollutes the profile), at production sampling. Mix: ~60% multi-turn long-context coding/tool loops, 25% short/medium coding, 15% out-of-distribution work; 8–12 sessions, 20–40K generated tokens. Build with the reorder step (`make_profile.py --reorder`); omitting it is a silent no-op. Note: serve mode may not support routing dump directly — check whether capture is one-shot-generate-only or adaptive-save in serve, and say which you used.
+**Procedure.** Capture only after the engine binary and parser are final (tracing retry loops pollutes the profile), at production sampling. Mix: ~60% multi-turn long-context coding/tool loops, 25% short/medium coding, 15% out-of-distribution work. **Volume floor: ≥100K generated tokens** across the capture (8–12 sessions is a session-count guide, not a substitute for token volume), spanning multiple repos/languages/task shapes — diversity is the point: a profile captured from one repo or a few thousand tokens encodes that workload, not the model's routing. Below the floor, do not build a candidate; keep capturing or keep the incumbent profile. Build with the reorder step (`make_profile.py --reorder`); omitting it is a silent no-op. Note: serve mode may not support routing dump directly — check whether capture is one-shot-generate-only or adaptive-save in serve, and say which you used.
 
 **Gate.** Promote only at ≥+3% long-context decode, coding within −2%, and no slowdown on unseen out-of-distribution tasks. **Worked example: gate FAILED — candidate not promoted, production stayed on the previous profile, verified healthy.** A failed gate is a successful outcome: it is the system refusing a regression.
 
@@ -170,7 +185,9 @@ Deployment note: if the installed serve tree is older than the source branch, a 
 
 **Procedure.** Six tasks: one long-context multi-round debug/fix, one parallel multi-tool turn, one hostile-payload file write (escaped quotes, backticks, literal closing tags in content), one test-driven self-correction, two unseen out-of-distribution tasks excluded from any profile capture.
 
-**Gate.** Hard bar: 0 swallowed tool calls, 0 empty responses, 0 loops, pass rate at or above baseline, total wall-clock at or below baseline.
+**Permanent hostile regression fixture.** The hostile-payload case is not a one-off test; keep it as a permanent fixture in the parser test suite. Spec: a file-write tool call whose content argument contains, verbatim, escaped quotes, triple backticks, and literal closing sequences (`</think>`, `</tool_call>`, `</invoke>`, parameter closers), in both streaming and non-streaming modes and alongside a parallel multi-call turn. Assert the parsed argument equals the intended content byte-for-byte, all parallel calls are present, and no raw markup leaks into visible content. Any parser change must pass this fixture before it ships.
+
+**Gate.** Hard bar: 0 swallowed tool calls, 0 empty responses, 0 loops, pass rate at or above baseline. **Wall-clock is the tie-breaker:** if pass rates tie, the candidate must also finish the replay set in total wall-clock at or below baseline to promote; a correctness tie with slower wall-clock keeps the incumbent.
 
 **Failure mode (found in the worked example).** Hostile write truncated at a literal closing tag inside file content — the same "closing sequence inside a value ends the call" assumption in three parser places, with no lookahead. Fix all instances, add tests, rerun the failing tasks. Also watch for alternate tool-call spellings (e.g. `<function=invoke>`) being rejected before the declared name is read.
 
@@ -193,7 +210,24 @@ Deployment note: if the installed serve tree is older than the source branch, a 
 
 **Rollback.** Reboot, relaunch serve from the production config, smoke-test before resuming.
 
-## 13. Final numbers
+## 13. Production cutover manifest
+
+**Principle.** A promotion you cannot describe exactly cannot be rolled back exactly. Every production cutover records a six-line manifest, kept with the config backups:
+
+```text
+source-sha:    <engine/serve source commit>
+engine:        <engine package/build identifier>
+model-hashes:  <pack/shard hashes or sizes+names>
+profile:       <expert profile file + capture date/volume>
+env:           <launch env flags, e.g. reuse/opt-in flags>
+flags:         <effective launch flags: spec, draft-conf, prefill, ctx, sampling lock>
+```
+
+**Gate.** Manifest written before the cutover is called done; rollback is restoring the previous manifest's six lines, not reconstructing them from memory.
+
+**Failure mode.** "It was faster yesterday" with no record of which engine, profile, or flags produced the number.
+
+## 14. Final numbers
 
 > **Measured on:** RX 9070 XT 16 GB (gfx1201), 32 GB RAM, Windows; base Qwen4-35B-A3B UD-IQ3_XXS vs Swift-Qwen4-35B-A3B GSQ-RCO IQ3_XXS; identical prompts, xhigh, presence_penalty 0.
 
@@ -213,14 +247,14 @@ Decode alone undersells it: the production win is wall-clock per agent task — 
 
 ## Checklist for the next model
 
-1. Baseline table recorded (§0).
+1. Pre-flight host hygiene done; baseline table recorded (§0).
 2. Quant tier chosen by KLD + VRAM math; old model retained (§1).
 3. Pack built, both config arg sets updated, PLE/shared shards hardlinked (§2).
-4. Sampling recipe aligned at model, serve, and client layers (§3).
+4. Sampling lock aligned at model, serve, and client layers; 0-empty/0-loop smoke green before speed work (§3).
 5. Strict A/B passed (§4); drafting swept, drafter choice justified by VRAM (§5).
 6. Cold prefill healthy; exclusions in place (§6).
-7. Prefix reuse + parser acceptance tests green live (§7).
+7. Prefix reuse + parser acceptance tests green live, incl. cached≤edit-offset and warm-vs-cold equivalence (§7).
 8. Prefill chunk gated at +5% (§8); engine picks gated at +5%/+4% (§9).
-9. Profile recapture attempted; promoted only at +3% with OOD check (§10).
-10. Replay gate: 0 swallowed / 0 empty / 0 loops (§11).
-11. Wedge discipline throughout (§12); final table published with hardware label (§13).
+9. Profile recapture attempted at ≥100K generated tokens with workload diversity; promoted only at +3% with OOD check (§10).
+10. Replay gate: 0 swallowed / 0 empty / 0 loops, wall-clock tie-breaker, hostile fixture permanent (§11).
+11. Wedge discipline throughout (§12); six-line cutover manifest recorded (§13); final table published with hardware label (§14).
