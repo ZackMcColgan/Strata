@@ -3,6 +3,7 @@
 // while retaining shared weight decoding where the grouped kernel gives the same result.
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/core/rdna23_opt.hpp"
+#include "strata/core/geometry.hpp"
 #include "strata/quant/dot_x4_policy.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/cpu/iq_avx512.hpp"
@@ -409,7 +410,11 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
     if ((tq_g ? n_embd % kTqBlock : n_embd % blck_size_of(gu_type)) ||
         (tq_d ? n_ff % kTqBlock : n_ff % blck_size_of(d_type)) ||
         n_embd % blck_size_of(vdt_g) || n_ff % blck_size_of(vdt_d)) {
-        err = "native experts: expert geometry is not whole blocks";
+        err = "native experts: expert geometry is not whole blocks (gu_type=" + std::to_string(gu_type) +
+              ", d_type=" + std::to_string(d_type) + ", n_embd=" + std::to_string(n_embd) +
+              ", n_ff=" + std::to_string(n_ff) + ", compiled geometry=" + strata::core::kGeometryName + ")";
+        if (n_embd == 2560 && n_ff == 640 && std::string(strata::core::kGeometryName) != "q4_lite")
+            err += "; this is the Qwen4-35B-A3B shape: rebuild with -DSTRATA_GEOMETRY=q4_lite";
         return false;
     }
     f.gu_type = gu_type;
