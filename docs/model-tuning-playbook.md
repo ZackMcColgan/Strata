@@ -56,6 +56,8 @@ python terminal/tools/iq_pack.py --gguf trunk40-<model>.gguf --out <model-dir>\p
 - Hardlink any byte-identical shared shard (e.g. the PLE table) from the existing model directory: zero extra disk, source untouched.
 - In the serve config, replace pack/native paths in **both** `args` and `args_written`. `args` is authoritative; editing only one silently re-injects the old pack at launch.
 
+**Required build geometry (Qwen4/Swift packs).** The engine is compiled for one model geometry. Qwen4-35B-A3B and derivatives such as Swift require `-DSTRATA_GEOMETRY=q4_lite` at CMake configure time; the default geometry is `flash_next`. A fresh build without the flag dies loading the pack with `native experts: expert geometry is not whole blocks` (observed with gu=16, d=21, n_embd=2560, n_ff=640, Q8_K activation block 256). That symptom means wrong compiled geometry, not a corrupt pack: rebuild with `-DSTRATA_GEOMETRY=q4_lite` and verify `strata --geometry` prints `q4_lite` before debugging the pack or config.
+
 **Gate.** Engine loads, `/health` reports the new model name and full context, smoke prompt returns non-empty.
 
 **Auto-injection check.** Some serve layers re-inject a default/base pack at launch if the config still references it. Verify the *launched* pack path (startup log / effective args), not just the file you edited. The tell-tale mismatch is a load error naming an early tensor, e.g. `blk.0.attn_qkv.weight: pack holds tensor only in GGUF form` — that means the engine was handed the wrong (base) pack, not that the new pack is corrupt. Fix the config reference in both arg sets; do not rebuild the pack.
@@ -249,7 +251,7 @@ Decode alone undersells it: the production win is wall-clock per agent task — 
 
 1. Pre-flight host hygiene done; baseline table recorded (§0).
 2. Quant tier chosen by KLD + VRAM math; old model retained (§1).
-3. Pack built, both config arg sets updated, PLE/shared shards hardlinked (§2).
+3. Pack built, both config arg sets updated, PLE/shared shards hardlinked; Qwen4/Swift engine built with `-DSTRATA_GEOMETRY=q4_lite` and `strata --geometry` verified (§2).
 4. Sampling lock aligned at model, serve, and client layers; 0-empty/0-loop smoke green before speed work (§3).
 5. Strict A/B passed (§4); drafting swept, drafter choice justified by VRAM (§5).
 6. Cold prefill healthy; exclusions in place (§6).
